@@ -8,8 +8,40 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 const DOMAIN: number = 0x0000;
 const TAG: string = 'OpmlImport';
 
+class OpmlFeedDataSource implements IDataSource {
+  private feeds: OpmlFeed[] = [];
+  private listeners: DataChangeListener[] = [];
+
+  totalCount(): number {
+    return this.feeds.length;
+  }
+
+  getData(index: number): OpmlFeed {
+    return this.feeds[index];
+  }
+
+  registerDataChangeListener(listener: DataChangeListener): void {
+    this.listeners.push(listener);
+  }
+
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    const index: number = this.listeners.indexOf(listener);
+    if (index >= 0) {
+      this.listeners.splice(index, 1);
+    }
+  }
+
+  reloadAll(feeds: OpmlFeed[]): void {
+    this.feeds = feeds;
+    for (let i = 0; i < this.listeners.length; i++) {
+      this.listeners[i].onDataReloaded();
+    }
+  }
+}
+
 @Component
 export struct OpmlImportComponent {
+  private feedDataSource: OpmlFeedDataSource = new OpmlFeedDataSource();
   @State feeds: OpmlFeed[] = [];
   @State isLoading: boolean = false;
   @State isImporting: boolean = false;
@@ -52,7 +84,7 @@ export struct OpmlImportComponent {
             .width('100%')
 
           List() {
-            ForEach(this.feeds, (feed: OpmlFeed) => {
+            LazyForEach(this.feedDataSource, (feed: OpmlFeed) => {
               ListItem() {
                 Column() {
                   Text(feed.title.length > 0 ? feed.title : feed.xmlUrl)
@@ -68,7 +100,7 @@ export struct OpmlImportComponent {
                 .alignItems(HorizontalAlign.Start)
                 .padding({ top: 8, bottom: 8 })
               }
-            }, (feed: OpmlFeed) => feed.xmlUrl)
+            }, (feed: OpmlFeed, index: number): string => index.toString() + '|' + feed.xmlUrl + '|' + feed.title)
           }
           .layoutWeight(1)
           .divider({ strokeWidth: 0.5, color: '#F0F0F0' })
@@ -120,6 +152,7 @@ export struct OpmlImportComponent {
       const content = await FileUtils.readText(path);
       const parser = new OpmlParser();
       this.feeds = parser.parse(content);
+      this.feedDataSource.reloadAll(this.feeds);
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'Parse error: %{public}s', JSON.stringify(e));
       promptAction.showToast({ message: 'Failed to parse OPML file' });
