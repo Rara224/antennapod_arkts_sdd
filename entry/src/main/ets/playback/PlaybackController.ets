@@ -52,6 +52,7 @@ export class PlaybackController {
   private positionSaveTimerId: number = -1;
   private currentSpeed: number = 1.0;
   private isStream: boolean = false;
+  private sourceVersion: number = 0;
   private localFileFd: number = -1;
   private feedItemDao: FeedItemDao = new FeedItemDao();
   private feedMediaDao: FeedMediaDao = new FeedMediaDao();
@@ -114,21 +115,39 @@ export class PlaybackController {
     this.currentSpeed = this.determineSpeed();
 
     // Determine source URL
+    const version: number = ++this.sourceVersion;
     this.isStream = !feedMedia.isDownloaded();
     let sourceUrl: string;
     if (feedMedia.isDownloaded()) {
       // HarmonyOS AVPlayer 需要用 fd:// 协议播放本地文件
+      let file: fileIo.File | undefined = undefined;
       try {
-        const file = fileIo.openSync(feedMedia.localFileUrl, fileIo.OpenMode.READ_ONLY);
-        this.localFileFd = file.fd;
+        file = await fileIo.open(feedMedia.localFileUrl, fileIo.OpenMode.READ_ONLY);
+        // 停止或切换单集后，旧请求不能再接管播放器。
+        if (version !== this.sourceVersion) {
+          return;
+        }
         sourceUrl = 'fd://' + file.fd.toString();
         hilog.info(DOMAIN, TAG, 'Playing local file: fd=%{public}d, path=%{public}s',
           file.fd, feedMedia.localFileUrl);
+        this.localFileFd = file.fd;
+        file = undefined; // 由 stopInternal 在播放器释放后关闭
       } catch (e) {
+        if (version !== this.sourceVersion) {
+          return;
+        }
         hilog.warn(DOMAIN, TAG, 'Failed to open local file, falling back to stream: %{public}s',
           JSON.stringify(e));
         this.isStream = true;
         sourceUrl = feedMedia.downloadUrl;
+      } finally {
+        if (file !== undefined) {
+          try {
+            await fileIo.close(file);
+          } catch (e) {
+            hilog.warn(DOMAIN, TAG, 'Failed to close local file: %{public}s', JSON.stringify(e));
+          }
+        }
       }
     } else {
       sourceUrl = feedMedia.downloadUrl;
@@ -512,6 +531,7 @@ export class PlaybackController {
   }
 
   private async stopInternal(clearUI: boolean): Promise<void> {
+    this.sourceVersion++;
     this.stopPositionSaveTimer();
     this.savePosition();
 
